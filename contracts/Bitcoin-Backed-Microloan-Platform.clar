@@ -34,6 +34,7 @@
   principal
   {
     principal-amount: uint,
+    remaining-principal: uint,
     interest-accrued: uint,
     start-block: uint,
     due-block: uint,
@@ -93,9 +94,9 @@
       (let
         (
           (blocks-elapsed (- stacks-block-height (get start-block loan-data)))
-          (interest (calculate-interest (get principal-amount loan-data) blocks-elapsed))
+          (interest (calculate-interest (get remaining-principal loan-data) blocks-elapsed))
         )
-        (ok (+ (get principal-amount loan-data) interest))
+        (ok (+ (get remaining-principal loan-data) interest))
       )
     (err u0)
   )
@@ -147,6 +148,7 @@
     (map-set loans tx-sender
       {
         principal-amount: amount,
+        remaining-principal: amount,
         interest-accrued: u0,
         start-block: stacks-block-height,
         due-block: (+ stacks-block-height LOAN_TERM_BLOCKS),
@@ -167,8 +169,8 @@
       (loan-data (unwrap! (map-get? loans tx-sender) ERR_LOAN_NOT_FOUND))
       (vault-data (unwrap! (map-get? vaults tx-sender) ERR_VAULT_NOT_FOUND))
       (blocks-elapsed (- stacks-block-height (get start-block loan-data)))
-      (interest (calculate-interest (get principal-amount loan-data) blocks-elapsed))
-      (total-debt (+ (get principal-amount loan-data) interest))
+      (interest (calculate-interest (get remaining-principal loan-data) blocks-elapsed))
+      (total-debt (+ (get remaining-principal loan-data) interest))
     )
     (asserts! (not (get is-repaid loan-data)) ERR_LOAN_NOT_FOUND)
     (asserts! (>= amount total-debt) ERR_INVALID_AMOUNT)
@@ -176,7 +178,7 @@
     (try! (ft-burn? stable-token total-debt tx-sender))
     
     (map-set loans tx-sender
-      (merge loan-data {is-repaid: true, interest-accrued: interest})
+      (merge loan-data {is-repaid: true, remaining-principal: u0, interest-accrued: interest})
     )
     
     (map-set vaults tx-sender
@@ -185,6 +187,44 @@
     
     (var-set protocol-treasury (+ (var-get protocol-treasury) interest))
     (ok total-debt)
+  )
+)
+
+(define-public (partial-repay (amount uint))
+  (let
+    (
+      (loan-data (unwrap! (map-get? loans tx-sender) ERR_LOAN_NOT_FOUND))
+      (vault-data (unwrap! (map-get? vaults tx-sender) ERR_VAULT_NOT_FOUND))
+      (blocks-elapsed (- stacks-block-height (get start-block loan-data)))
+      (current-interest (calculate-interest (get remaining-principal loan-data) blocks-elapsed))
+      (total-debt (+ (get remaining-principal loan-data) current-interest))
+      (interest-payment (if (<= amount current-interest) amount current-interest))
+      (principal-payment (if (> amount current-interest) (- amount current-interest) u0))
+      (new-remaining (- (get remaining-principal loan-data) principal-payment))
+      (total-interest-paid (+ (get interest-accrued loan-data) interest-payment))
+    )
+    (asserts! (> amount u0) ERR_INVALID_AMOUNT)
+    (asserts! (not (get is-repaid loan-data)) ERR_LOAN_NOT_FOUND)
+    (asserts! (<= amount total-debt) ERR_INVALID_AMOUNT)
+    
+    (try! (ft-burn? stable-token amount tx-sender))
+    
+    (if (is-eq new-remaining u0)
+      (begin
+        (map-set loans tx-sender
+          (merge loan-data {is-repaid: true, remaining-principal: u0, interest-accrued: total-interest-paid})
+        )
+        (map-set vaults tx-sender
+          (merge vault-data {total-borrowed: u0, loan-active: false})
+        )
+      )
+      (map-set loans tx-sender
+        (merge loan-data {remaining-principal: new-remaining, interest-accrued: total-interest-paid, start-block: stacks-block-height})
+      )
+    )
+    
+    (var-set protocol-treasury (+ (var-get protocol-treasury) interest-payment))
+    (ok {principal-paid: principal-payment, interest-paid: interest-payment, remaining: new-remaining})
   )
 )
 
@@ -215,8 +255,8 @@
       (loan-data (unwrap! (map-get? loans borrower) ERR_LOAN_NOT_FOUND))
       (vault-data (unwrap! (map-get? vaults borrower) ERR_VAULT_NOT_FOUND))
       (blocks-elapsed (- stacks-block-height (get start-block loan-data)))
-      (interest (calculate-interest (get principal-amount loan-data) blocks-elapsed))
-      (total-debt (+ (get principal-amount loan-data) interest))
+      (interest (calculate-interest (get remaining-principal loan-data) blocks-elapsed))
+      (total-debt (+ (get remaining-principal loan-data) interest))
       (total-collateral (+ (get stx-collateral vault-data) (get btc-collateral vault-data)))
     )
     (asserts! (not (get is-repaid loan-data)) ERR_LOAN_NOT_FOUND)
